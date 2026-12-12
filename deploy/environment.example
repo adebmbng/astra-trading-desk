@@ -1,0 +1,4 @@
+# Copy OUTSIDE the checkout. Do not commit filled values.
+export ASTRA_HOST='desk.example.invalid'
+export ASTRA_OWNER_SHA256=''
+# Set HERMES_HOME only for an isolated scheduler installation, not a shared profile.

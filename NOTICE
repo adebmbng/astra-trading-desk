@@ -1,0 +1,10 @@
+TradingView Lightweight Charts™
+Copyright (с) 2025 TradingView, Inc. https://www.tradingview.com/
+
+Lightweight Charts is licensed under Apache-2.0. See the installed
+node_modules/lightweight-charts/LICENSE and https://www.apache.org/licenses/LICENSE-2.0.
+Keep the attribution and link visible in the UI. React and React DOM are
+MIT-licensed. External dependencies are installed separately and remain
+under their own licenses. When distributing built bundles, include all
+applicable dependency licenses, notices and generated legal comments.
+Market data and third-party trademarks are not licensed by this project.

@@ -1,0 +1,14 @@
+{
+  "dependencies": {
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "esbuild": "^0.28.2",
+    "lightweight-charts": "^5.4.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "typescript": "^7.0.2"
+  },
+  "scripts": {
+    "build": "tsc --strict --noEmit --target ES2022 --module ESNext --moduleResolution bundler --jsx react-jsx --skipLibCheck app.tsx && esbuild app.tsx --bundle --jsx=automatic --minify --target=safari16 --outfile=static/app.js && cp style.css static/style.css"
+  }
+}
