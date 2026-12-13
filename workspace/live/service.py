@@ -2,7 +2,7 @@ import asyncio,contextlib,hashlib,hmac,json,math,os,secrets,sqlite3,time
 from pathlib import Path
 from fastapi import FastAPI,Request,HTTPException
 from fastapi.responses import FileResponse,PlainTextResponse
-import market,modules,alerts,feeds
+import market,modules,alerts,feeds,research,quotes35
 ROOT=Path(__file__).resolve().parent
 DB=ROOT/'desk.sqlite'
 from config import OWNER, HOST;ORIGIN='https://'+HOST
@@ -15,6 +15,7 @@ def db():
 
 def init():
     with db() as c:
+        research.init(c)
         c.executescript('''CREATE TABLE IF NOT EXISTS quotes(s TEXT PRIMARY KEY,v TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS candles(s TEXT,tf TEXT,v TEXT NOT NULL,PRIMARY KEY(s,tf));
 CREATE TABLE IF NOT EXISTS prefs(k TEXT PRIMARY KEY,v TEXT NOT NULL);
@@ -53,9 +54,15 @@ async def collect(symbols,crypto,interval):
             success+=sum(x is True for x in done)
         fails=0 if success else min(fails+1,4)
         await asyncio.sleep(max(2,interval*2**fails-(time.monotonic()-start)))
+async def monitor():
+    while True:
+        try:await asyncio.to_thread(research.hot,db)
+        except Exception:pass
+        await asyncio.sleep(120)
+
 @contextlib.asynccontextmanager
 async def life(app):
-    init();tasks=[asyncio.create_task(collect(market.GROUPS['Crypto'],True,10)),asyncio.create_task(collect(list(market.SYMS),False,180)),asyncio.create_task(collect(list(market.SYMS),'5m',300)),asyncio.create_task(collect(list(market.SYMS),'1h',1800))]
+    init();tasks=[asyncio.create_task(monitor()),asyncio.create_task(collect(market.GROUPS['Crypto'],True,10)),asyncio.create_task(collect(list(market.SYMS),False,180)),asyncio.create_task(collect(list(market.SYMS),'5m',300)),asyncio.create_task(collect(list(market.SYMS),'1h',1800))]
     yield
     for t in tasks:t.cancel()
     await asyncio.gather(*tasks,return_exceptions=True)
@@ -96,9 +103,32 @@ def candle_cache(row,tf,now):
     v=json.loads(row[0]);checked=v.get('checked') or 0
     if not 0<=now-checked<=(650 if tf=='5m' else 3700):v['status']='Stale'
     return v
+@app.get('/api/discover')
+def discover(req:Request):
+    try:return research.search(db,req.query_params)
+    except (TypeError,ValueError):raise HTTPException(422,'Invalid screen')
+
+def instrument_row(s):
+    index,t=research.catalog();row=index.get(s)
+    if not row:raise HTTPException(404,'Symbol unavailable')
+    if not 0<=time.time()-t<=129600:row=dict(row,price=None,pe=None,growth=None,turnover=None,rsi=None)
+    return row
+
+@app.get('/api/instrument')
+def instrument(s:str):
+    row=instrument_row(s)
+    with db() as c:user=research.get(c,s)
+    try:q=quotes35.quote(row,hot=bool(user['lists'] or user['target']))
+    except Exception:raise HTTPException(503,'Quote temporarily unavailable')
+    return dict(q,meta=row,**user)
+
 @app.get('/api/bars')
 def bars(s:str,tf:str):
-    if s not in market.SYMS or tf not in ('5m','1h'):raise HTTPException(422,'Unknown series')
+    if s not in market.SYMS and tf in ('5m','1h'):
+        row=instrument_row(s)
+        try:return quotes35.bars(row,tf)
+        except Exception:raise HTTPException(503,'Chart temporarily unavailable')
+    if tf not in ('5m','1h'):raise HTTPException(422,'Unknown series')
     with db() as c:return candle_cache(c.execute('SELECT v FROM candles WHERE s=? AND tf=?',(s,tf)).fetchone(),tf,int(time.time()))
 
 def snapshot(for_alerts=False):
@@ -107,6 +137,7 @@ def snapshot(for_alerts=False):
         c.execute('BEGIN');raw={r['s']:json.loads(r['v']) for r in c.execute('SELECT * FROM quotes')}
         row=c.execute("SELECT v FROM prefs WHERE k='alerts'").fetchone()
         settings=json.loads(row[0]) if row else alerts.DEFAULTS.copy()
+        marks=research.marks(c,now)
         if for_alerts:intraday={r['s']:r for r in c.execute("SELECT v,s FROM candles WHERE tf='5m'")}
         watch=[r['s'] for r in c.execute('SELECT s FROM watch')];notes=[dict(r) for r in c.execute('SELECT * FROM notes ORDER BY id DESC')];positions=[dict(r) for r in c.execute('SELECT * FROM positions ORDER BY id DESC')]
     quotes={s:market.view(s,raw.get(s,{}),raw.get('IDR=X',{}),now) for s in market.SYMS}
@@ -120,9 +151,17 @@ def snapshot(for_alerts=False):
     extra={k:modules.load(k,now) for k in ('intel','scanner')}
     if not for_alerts:
         for v in extra.values():v.pop('alerts',None)
-    def mark(s):return quotes[s]['price'] if quotes[s]['status'] not in ('Missing','Stale') else None
+    def mark(s):
+        q=quotes.get(s) or marks.get(s) or {}
+        return q.get('price') if q.get('status') in ('Recent','Delayed','Closed') else None
+    if for_alerts:
+        extra['targets']=[v for v in marks.values() if v['target']]
+        held={p['s'] for p in positions if p['closed'] is None} - quotes.keys()
+        index=research.catalog()[0] if held else {}
+        extra['riskMarks']=[dict(marks[s],group=index[s]['group']) for s in held if s in marks and s in index]
     for p in positions:
-        price=p['exit'] or mark(p['s']);rate=p['exitfx'] or (1 if market.SYMS[p['s']]=='IDX' else mark('IDR=X'));f=p['fee']/100
+        p['unit']='IDR' if p['fx']==1 else 'USD'
+        price=p['exit'] or mark(p['s']);rate=p['exitfx'] or (1 if p['unit']=='IDR' else mark('IDR=X'));f=p['fee']/100
         p['pnl']=round(p['qty']*(price*rate*(1-f)-p['entry']*p['fx']*(1+f)),2) if price and rate else None
     return dict(now=now,csrf=CSRF,quotes=list(quotes.values()),watch=watch,notes=notes,positions=positions,brief=latest(),settings=settings,**extra)
 @app.get('/api/state')
@@ -135,13 +174,20 @@ async def action(req:Request):
     try:data=await req.json()
     except Exception:raise HTTPException(422,'Invalid request.')
     require(type(data)==dict);op=data.get('op');s=data.get('s');now=int(time.time())
-    if op not in ('close','settings'):require(type(s)==str and s in market.SYMS)
+    row=None
+    if op not in ('close','settings'):
+        require(type(s)==str)
+        if op=='research' or (op=='open' and s not in market.SYMS):row=instrument_row(s)
+        else:require(s in market.SYMS)
     def number(k):
         v=data.get(k);require(type(v) in (float,int) and 0<v<=1e12 and math.isfinite(v));return v
-    def fx(s):
-        v=number('fx');require(v==1 if market.SYMS[s]=='IDX' else 1000<v<1000000);return v
+    def fx(local):
+        v=number('fx');require(v==1 if local else 1000<v<1000000);return v
     with db() as c:
-        if op=='settings':
+        if op=='research':
+            try:research.save(c,row,data)
+            except ValueError:raise HTTPException(422,'Check research fields, 20 lists and 40 active targets maximum.')
+        elif op=='settings':
             try:prefs=alerts.validate(data.get('settings'))
             except (TypeError,ValueError,KeyError,AttributeError):raise HTTPException(422,'Check alert limits and categories.')
             c.execute("INSERT OR REPLACE INTO prefs VALUES('alerts',?)",(json.dumps(prefs,allow_nan=False),))
@@ -150,12 +196,12 @@ async def action(req:Request):
         elif op=='note':
             text=data.get('text');require(type(text)==str and 0<len(text.strip())<=1000);c.execute('INSERT INTO notes(s,text,at) VALUES(?,?,?)',(s,text.strip(),now))
         elif op=='open':
-            qty=number('qty');fee=data.get('fee');group=market.SYMS[s];require(not s.startswith('^') and group!='FX' and type(fee) in (float,int) and 0<=fee<100)
+            qty=number('qty');fee=data.get('fee');group=row['group'] if row else market.SYMS[s];require((not row or row['unit']==('IDR' if group=='IDX' else 'USD')) and not s.startswith('^') and group in ('IDX','US','ETF','Crypto','Gold') and type(fee) in (float,int) and 0<=fee<100)
             require(qty%100==0 if group=='IDX' else group=='Crypto' or qty%1==0)
-            c.execute('INSERT INTO positions(s,qty,entry,fx,fee,at) VALUES(?,?,?,?,?,?)',(s,qty,number('entry'),fx(s),fee,now))
+            c.execute('INSERT INTO positions(s,qty,entry,fx,fee,at) VALUES(?,?,?,?,?,?)',(s,qty,number('entry'),fx(group=='IDX'),fee,now))
         elif op=='close':
-            pid=number('id');require(type(pid)==int);c.execute('BEGIN IMMEDIATE');r=c.execute('SELECT s FROM positions WHERE id=? AND closed IS NULL',(pid,)).fetchone();require(r is not None)
-            c.execute('UPDATE positions SET closed=?,exit=?,exitfx=? WHERE id=?',(now,number('exit'),fx(r['s']),pid))
+            pid=number('id');require(type(pid)==int);c.execute('BEGIN IMMEDIATE');r=c.execute('SELECT fx FROM positions WHERE id=? AND closed IS NULL',(pid,)).fetchone();require(r is not None)
+            c.execute('UPDATE positions SET closed=?,exit=?,exitfx=? WHERE id=?',(now,number('exit'),fx(r['fx']==1),pid))
         else:require(False)
     return {'ok':True}
 if __name__=='__main__':

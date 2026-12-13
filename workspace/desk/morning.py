@@ -16,7 +16,8 @@ def name(s):
 def pct(n):return '—' if n is None else f'{n:+.2f}%'
 def watch(r):
     return bool(r.get('ma') and r.get('idr') is not None and r['p']>r['ma'] and .98*r['hi']<=r['p']<=r['hi'])
-def new_watch(r,prev):return bool(prev.get('d')) and r['d']>prev['d'] and watch(r) and not watch(prev)
+def comparable(r,prev):return bool(prev.get('d')) and r.get('source')==prev.get('source')
+def new_watch(r,prev):return comparable(r,prev) and r['d']>prev['d'] and watch(r) and not watch(prev)
 def validate(rows,now):
     if [(r['g'],r['s']) for r in rows]!=UNIVERSE:raise ValueError('Incomplete or unexpected instruments')
     failures=[]
@@ -46,6 +47,8 @@ def brief(now,rows,prev):
     fresh=[r for r in changed if new_watch(r,prev[r['s']])]
     moves=' · '.join(name(r['s'])+' '+pct(r['r']) for r in rows if r['s'] in ('^JKSE','^GSPC','GLD','BTC-USD','IDR=X'))
     text=[f'Generated {now:%Y-%m-%d %H:%M} WIB', 'Closes: '+dates, 'Local returns: '+moves]
+    fallback=[name(r['s']) for r in rows if r.get('source')=='Coinbase']
+    if fallback:text.append('Coinbase USD daily candles (UTC): '+', '.join(fallback))
     if not changed:text.append('No new closes since the previous desk. No fresh signals.')
     else:
         text.append(f'{len(changed)} of {len(rows)} closes advanced to a newer session. '+('New watch: '+', '.join(name(r['s']) for r in fresh) if fresh else 'No new watch setups.'))
@@ -65,13 +68,15 @@ def render(now,rows,prev,lines):
         if g!=last:html+=f'<h2>{LABEL[g]} · {r["d"]}</h2>';last=g
         label='Same close' if old.get('d')==r['d'] else 'New close'
         if r.get('idr') is None:label='FX gap'
-        elif not old.get('d'):label='Baseline'
+        elif not comparable(r,old):label='Baseline'
         elif new_watch(r,old):label='New watch'
         elif watch(r):label='Still watching'
         extra=''
-        if old.get('d') and watch(r):extra=f'<p class=level>Review a later close above {r["hi"]:,.2f}; discard at or below {r["lo"]:,.2f}.</p>'
+        if comparable(r,old) and watch(r):extra=f'<p class=level>Review a later close above {r["hi"]:,.2f}; discard at or below {r["lo"]:,.2f}.</p>'
         def col(n):return f'<span class="{"up" if n and n>0 else "down" if n and n<0 else ""}">{pct(n)}</span>'
-        html+=f'''<details class=asset><summary class=grid><span><b>{name(s)} ›</b><small class=tag>{label}</small></span><span>{r['p']:,.2f}</span>{col(r['r'])}{col(r['idr'])}</summary>{unit} · {r['a']} → {r['d']}{extra}<br><a target=_blank rel=noopener href="https://finance.yahoo.com/quote/{quote(s)}/history/">Yahoo Finance · {s} ↗</a></details>'''
+        provider='Coinbase' if r.get('source')=='Coinbase' else 'Yahoo Finance'
+        url='https://api.exchange.coinbase.com/products/'+quote(s)+'/candles?granularity=86400' if provider=='Coinbase' else 'https://finance.yahoo.com/quote/'+quote(s)+'/history/'
+        html+=f'''<details class=asset><summary class=grid><span><b>{name(s)} ›</b><small class=tag>{label}</small></span><span>{r['p']:,.2f}</span>{col(r['r'])}{col(r['idr'])}</summary>{unit} · {r['a']} → {r['d']}{extra}<br><a target=_blank rel=noopener href="{url}">{provider} · {s} ↗</a></details>'''
     html+='''<p>Delayed closes, not live. Reopening does not refresh. IDX in IDR, US and crypto in USD; indices in points. GLD tracks gold, not Antam. USD/IDR is rupiah per dollar.</p><details><summary>Method and limits</summary><p>Price returns exclude dividends and fees. IDR uses price × USD/IDR at both matching session dates, not synchronized ticks. No weekend FX carry. A dash means no match.</p><p>Watch only above the 20-close mean and within 2% below or at the prior 20-close high. New only when first entering that range on a newer session versus the last saved desk. Weekday estimates, not exchange holiday calendars. No buy or sell orders.</p></details></section>'''+size
     # Stop showing setups at the next expected processing cutoff, even if the file stays open.
     boundary=now.replace(minute=0,second=0,microsecond=0)

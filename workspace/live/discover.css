@@ -1,0 +1,64 @@
+.discover {
+  margin-block: 16px;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+  --dc-rule: var(--rule, #283640);
+  --dc-accent: var(--accent, #81e6d0);
+}
+.discover .dc-line, .discover .dc-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.discover .dc-line h2 { margin-block: 14px; }
+.discover .dc-line strong, .discover .dc-row span:last-child { text-align: right; }
+.discover .dc-row {
+  text-align: left;
+  width: 100%;
+  padding: 13px 4px;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  border-top: 1px solid var(--dc-rule);
+}
+.discover .dc-row span { min-width: 0; flex: 1; }
+.discover .dc-row strong { color: var(--dc-accent); font-size: 16px; }
+.discover .dc-row small { display: block; font-weight: 400; margin-top: 2px; }
+.discover .dc-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 14px;
+  align-items: end;
+}
+.discover details, .discover dl { border-bottom: 1px solid var(--dc-rule); }
+.discover details[open], .discover dl { padding-bottom: 14px; }
+.discover summary { line-height: 44px; color: var(--dc-accent); }
+.discover dt { color: var(--muted, #a4b6c2); font-size: 13px; }
+.discover dd { margin: 0; font-weight: 600; }
+.discover label { display: block; min-width: 0; }
+.discover label + label:not(.dc-grid > label), .discover .dc-grid + label { margin-top: 10px; }
+.discover :is(input, select, textarea) {
+  display: block;
+  box-sizing: border-box;
+  min-height: 44px;
+  width: 100%;
+  min-width: 0;
+  font-size: 16px;
+  color: #eff5f8;
+  margin: 4px 0 0;
+}
+.discover input[type=search] { margin: 0; flex: 1; }
+.discover textarea { resize: vertical; }
+.discover fieldset { border: none; margin: 0; padding: 0; min-width: 0; }
+.discover button[type=submit] {
+  margin-top: 14px;
+  width: 100%;
+  background: var(--dc-accent);
+  color: #10171d;
+}
+.discover [role=alert] { color: #ffb493; }
+.discover :focus-visible { outline: 2px solid var(--dc-accent); outline-offset: -2px; }
+@media (hover:hover) {
+  .discover .dc-row:hover { background: #192932; }
+}

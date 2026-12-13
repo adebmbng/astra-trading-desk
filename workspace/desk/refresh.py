@@ -15,19 +15,33 @@ def convert(pair,fx):
  if a in fx and b in fx:return 100*(y*fx[b]/(x*fx[a])-1)
 def get(args):
  g,s,now=args; end=cut(g,now); out={'s':s,'g':g,'due':str(end)}
- for host in ['query1','query2']:
+ providers=['query1','query2']+(['Coinbase'] if g=='BTC' and s in symbols['BTC'] else [])
+ for host in providers:
   try:
-   url='https://'+host+'.finance.yahoo.com/v8/finance/chart/'+quote(s)+'?interval=1d&range=3mo'
-   r=json.loads(subprocess.check_output(['curl','-fsSL','--max-time','15','-A','Mozilla/5.0',url]))['chart']['result'][0]
-   m=r['meta']; zone=ZoneInfo(m['exchangeTimezoneName'])
-   if m['symbol']!=s or m['currency']!=('IDR' if g in ('IDX','FX') else 'USD'):raise ValueError('wrong instrument')
+   exchange=host=='Coinbase'
+   url=('https://api.exchange.coinbase.com/products/'+s+'/candles?granularity=86400' if exchange else
+        'https://'+host+'.finance.yahoo.com/v8/finance/chart/'+quote(s)+'?interval=1d&range=3mo')
+   payload=json.loads(subprocess.check_output(['curl','-fsS','--max-time','15','-A','Mozilla/5.0',url]))
+   if exchange:
+    zone=dt.timezone.utc
+    series=((row[0],row[4]) for row in payload if len(row)==6)
+   else:
+    r=payload['chart']['result'][0];m=r['meta']
+    zone=dt.timezone.utc if g=='BTC' else ZoneInfo(m['exchangeTimezoneName'])
+    if m['symbol']!=s or m['currency']!=('IDR' if g in ('IDX','FX') else 'USD'):raise ValueError('wrong instrument')
+    series=zip(r['timestamp'],r['indicators']['quote'][0]['close'])
    bars={}
-   for stamp,p in zip(r['timestamp'],r['indicators']['quote'][0]['close']):
+   for stamp,p in series:
+    if g=='BTC' and (type(stamp)!=int or stamp%86400):continue
     day=dt.datetime.fromtimestamp(stamp,zone).date()
-    if day<=end and (g=='BTC' or day.weekday()<5) and p and math.isfinite(p) and p>0:bars[str(day)]=p
+    if day<=end and (g=='BTC' or day.weekday()<5) and type(p) in (int,float) and math.isfinite(p) and p>0:
+     if g=='BTC' and str(day) in bars:raise ValueError('duplicate daily candle')
+     bars[str(day)]=p
    data=sorted(bars.items())[-21:];d,p=data[-1];a,x=data[-2];prices=[v for k,v in data]
    gap=any((dt.date.fromisoformat(j)-dt.date.fromisoformat(i)).days>(1 if g=='BTC' else 4) for (i,_),(j,_) in zip(data,data[1:]))
    status='Stale' if d!=str(end) else 'Check data' if gap or len(data)<21 or abs(p/x-1)>.25 else ''
+   if status and host!=providers[-1]:continue
+   if exchange:out.update(source=host)
    out.update(d=d,a=a,p=p,r=100*(p/x-1),status=status,line=prices[-10:],pair=data[-2:])
    if not status and g!='FX' and not s.startswith('^'):
     out.update(ma=sum(prices[-20:])/20,hi=max(prices[:-1]),lo=min(prices[-5:]))

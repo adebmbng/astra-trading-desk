@@ -10,6 +10,7 @@
 !/workspace/*/README.md
 !/workspace/desk/template.html
 !/workspace/live/*.tsx
+!/workspace/live/build-css.mjs
 !/workspace/live/*.css
 !/workspace/live/static/index.html
 !/workspace/live/package.json

@@ -28,6 +28,11 @@ def clean(row,now,alert=False):
   if not title or not detail or not src or t>now:return None
   if any(k in row and stamp(row[k])<=now for k in ('valid_until','event_at')):return None
   out=dict(title=title,detail=detail,source=src,asof=row['asof'])
+  if not alert and row.get('symbol'):
+   symbol=text(row.get('symbol'),32)
+   if row.get('market')=='IDX' and not symbol.endswith('.JK'):symbol+='.JK'
+   if row.get('market')=='Crypto' and '-' not in symbol:symbol+='-USD'
+   out['symbol']=symbol
   if not alert and 'expires' in row and stamp(row['expires'])<=now and not title.startswith('Watch only'):
    out.update(title='Historical only · '+text(row.get('symbol'),40),detail='Expired screen. Review the next completed session; no current trigger.')
   if 'event_at' in row:out['event_at']=row['event_at']

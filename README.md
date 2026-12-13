@@ -22,6 +22,12 @@ npm run build
 
 `workspace/live` serves a FastAPI API and local React bundle, with watchlists, journal and paper positions in SQLite. `workspace/desk` builds dated, standalone HTML. [Intelligence](workspace/intel/README.md) and the [scanner](workspace/scanner/README.md) produce independent snapshots. To populate them, run `python3 run.py` inside each module. In `workspace/desk`, run `python3 refresh.py` once to create the baseline and `python3 morning.py` for later reports. These commands request public data; they do not send messages. Optional browser checks need Playwright and Chrome; snapshot integration tests require generated local input.
 
+## Discovery and research
+
+Run `python3 scripts/live_directory.py` from the checkout root with `HERMES_HOME` unset or pointing at this dedicated checkout. Schedule daily after 07:00 WIB (UTC midnight). A validated directory is reused for the UTC day; failed batches preserve the previous snapshot. After 36 hours quantitative screens are withheld. Use **Markets → Explore all markets & lists** or select a scanner candidate. Search returns up to 80 matches at once; refine with a ticker, company or filters. Positive trailing P/E has a ceiling, turnover (close × volume in quote units), trailing revenue growth YoY and daily RSI have floors. Missing values never pass a numeric filter. Screen data is a delayed TradingView snapshot, not an executable quote. See `directory35.py` for units and symbol translation limitations.
+
+Detail fetches Yahoo history on demand. Prices and availability may differ from directory data; not every translated ticker has a feed. Broader instruments do not assume a currency conversion for historical returns. Save private research, comma-separated named lists and an optional price crossing target. Research targets use the price alert switch, quiet hours and shared daily budget. Up to 40 active research targets are supported. The background worker checks targets and open paper marks in bounded batches. Alerts need successive eligible observations, not just a price beyond a threshold. No backfill. Paper longs support IDR stocks (100-share lots), USD equities, ETFs and USD crypto, not derivatives or FX. Check the mark and FX before interpreting estimates.
+
 ## Private deployment
 
 Build first. Copy [the environment template](deploy/environment.example) **outside** the repository. Set `ASTRA_HOST` to the exact lowercase HTTPS authority including any nonstandard port. Set `ASTRA_OWNER_SHA256` to the lowercase SHA-256 hex digest of the exact authenticated Tailscale login, encoded as UTF-8 without a newline. Keep both private. Load the environment in the service process and scheduled adapters. An absent owner or placeholder host denies access.
@@ -35,6 +41,7 @@ Scripts in `scripts/` assume the checkout layout and check the profile root if `
 | Adapter | Cadence | Output |
 | --- | --- | --- |
 | `live_intel.py` / `live_scanner.py` | Every 10 / 30 minutes | Local files only |
+| `live_directory.py` | Daily 07:10 | Local directory and quantitative screens |
 | `live_backup.py` | Daily 02:45 | Local SQLite backup with isolated restore check |
 | `desk_brief.py` | Daily 08:15 | New closes only |
 | `live_midday.py`, `live_close.py`, `live_prep.py` | Weekdays 12:15, 16:30, 19:30 | Session summaries |

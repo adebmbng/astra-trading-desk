@@ -104,12 +104,15 @@ def _volume(s, feed, now, cfg, offer):
 
 def _risk(positions, quotes, cfg, offer):
     # Snapshot P&L already includes FX and both fees. Report only the worst return per symbol.
-    for s in set(SYMS).difference({p.get('s') for p in positions if not p.get('closed')}):
+    held = {p.get('s') for p in positions if not p.get('closed')}
+    for s in set(SYMS).union(p['s'] for p in positions if p.get('closed')) - held:
         offer('risk', 'risk:'+s, '', False)
     worst = {}
     for p in positions:
         s = p.get('s')
         if p.get('closed') or s not in quotes or not _positive(p.get('entry')):
+            continue
+        if s not in SYMS and ('pnl' not in p or (p.get('fx') != 1 and 'IDR=X' not in quotes)):
             continue
         if 'pnl' in p:
             if (type(p['pnl']) not in (int,float) or not math.isfinite(p['pnl'])
@@ -210,7 +213,20 @@ def evaluate(state, now, ledger):
             lines.append(text)
 
         quotes = {q['s']:q for q in state.get('quotes', []) if _usable(q, now)}
-        _risk(state.get('positions', []), quotes, cfg, offer)
+        import research
+        book['research']={}
+        for q in state.get('targets',[]):
+            s=q['s']
+            if s in ledger.get('research',{}):book['research'][s]=ledger['research'][s]
+            text=research.cross(q,book['research'],now)
+            if text:offer('price','research-target:'+s,text)
+        risk_quotes=quotes.copy()
+        for q in state.get('riskMarks', []):
+            if (q['s'] not in SYMS and q.get('status') in ('Recent','Delayed')
+                    and _positive(q.get('price')) and not q.get('failed')
+                    and _fresh(q.get('at'), now, 300 if q.get('group')=='Crypto' else 2700)):
+                risk_quotes[q['s']]=q
+        _risk(state.get('positions', []), risk_quotes, cfg, offer)
         for s in sorted(watch.intersection(quotes)):
             _watch(quotes[s], now, cfg, book, offer)
         for name in ('intel', 'scanner'):

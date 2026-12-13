@@ -1,3 +1,4 @@
+import Discover from './Discover'
 import {useEffect,useMemo,useRef,useState} from 'react'
 import {createRoot} from 'react-dom/client'
 import {createChart,CandlestickSeries,ColorType,HistogramSeries,LineSeries,type Time,type UTCTimestamp} from 'lightweight-charts'
@@ -5,7 +6,7 @@ import {createChart,CandlestickSeries,ColorType,HistogramSeries,LineSeries,type 
 type N=number|null
 type Bar={time:string,open:number,high:number,low:number,close:number,volume?:N}
 type Quote={s:string,name:string,group:string,unit:string,price:N,at:N,checked:N,status:string,source:string,url:string,local:N,idr:N,day:string|null,bars:Bar[],signal:string,trigger:N,invalid:N,reason:string}
-type Position={id:number,s:string,qty:number,entry:number,fx:number,fee:number,at:number,pnl:N,closed:N,exit:N}
+type Position={unit:string,id:number,s:string,qty:number,entry:number,fx:number,fee:number,at:number,pnl:N,closed:N,exit:N}
 type State={intel:Feed,scanner:Feed,settings:Settings,csrf:string,now:number,watch:string[],quotes:Quote[],brief:string[],positions:Position[],notes:{id:number,s:string,text:string,at:number}[]}
 type Actions={locked:boolean,send:(body:object)=>Promise<boolean>}
 const fmt=(x:N,d= x!=null && Math.abs(x)<1?8:4)=>x==null||!Number.isFinite(x)?'—':x.toLocaleString('en-US',{maximumFractionDigits:d})
@@ -125,17 +126,17 @@ function Sizer({q,fx,locked,send}:{q:Quote,fx?:Quote}&Actions){
  <p>Entry cost <b>{rp(cost*qty)}</b> · Stop loss <b>{rp(ok?loss*qty:null)}</b><br/>Includes costs; assumes unchanged FX and a fill at the stop. Actual loss may exceed this.</p>
  {form.qty&&!allowed&&<p className="warn">Check the limits and quantity increment.</p>}<button className="primary" disabled={locked||!allowed}>Open paper long</button></form>
 }
-function Holding({p,q,locked,send}:{p:Position,q?:Quote}&Actions){
- const [exit,setExit]=useState(''),[rate,setRate]=useState(''),usd=q?.unit==='USD',fx=usd?num(rate):1
+function Holding({p,locked,send}:{p:Position}&Actions){
+ const [exit,setExit]=useState(''),[rate,setRate]=useState(''),usd=p.unit==='USD',fx=usd?num(rate):1
  return <article><div className="line"><b>{p.s} · {p.closed==null?'Open':'Closed'}</b><strong className={tone(p.pnl)}>{rp(p.pnl)}</strong></div>
- <p>{fmt(p.qty,8)} × {fmt(p.entry)} {q?.unit} · FX {fmt(p.fx)} · {fmt(p.fee)}% / side<br/>{stamp(p.at)}</p>
- {p.closed!=null?<small>Exit {fmt(p.exit)} · {stamp(p.closed)}</small>:<details><summary>Paper close</summary><form onSubmit={e=>{e.preventDefault();if(q&&num(exit)>0&&fx>0)void send({op:'close',id:p.id,exit:num(exit),fx})}}><div className="fields"><Field id={'exit-'+p.id} label={'Exit · '+(q?.unit??'')} value={exit} change={setExit}/>{usd&&<Field id={'rate-'+p.id} label="Exit IDR per USD" value={rate} change={setRate}/>}</div><button className="primary" disabled={locked||!q||!(num(exit)>0&&fx>0)}>Close paper long</button></form></details>}</article>
+ <p>{fmt(p.qty,8)} × {fmt(p.entry)} {p.unit} · FX {fmt(p.fx)} · {fmt(p.fee)}% / side<br/>{stamp(p.at)}</p>
+ {p.closed!=null?<small>Exit {fmt(p.exit)} · {stamp(p.closed)}</small>:<details><summary>Paper close</summary><form onSubmit={e=>{e.preventDefault();if(num(exit)>0&&fx>0)void send({op:'close',id:p.id,exit:num(exit),fx})}}><div className="fields"><Field id={'exit-'+p.id} label={'Exit · '+p.unit} value={exit} change={setExit}/>{usd&&<Field id={'rate-'+p.id} label="Exit IDR per USD" value={rate} change={setRate}/>}</div><button className="primary" disabled={locked||!(num(exit)>0&&fx>0)}>Close paper long</button></form></details>}</article>
 }
 async function request(path:string,options:RequestInit={}){
- const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),8000)
+ const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),path.startsWith('instrument')||path.startsWith('bars')?26000:8000)
  try{const r=await fetch('/api/'+path,{...options,credentials:'omit',cache:'no-store',redirect:'error',signal:controller.signal});const j=await r.json();if(!r.ok||j.detail)throw Error(typeof j.detail==='string'?j.detail:'Request failed');return j}finally{clearTimeout(timer)}
 }
-type Feed={status:string,asof:string|null,summary:string,items:{title:string,detail:string,source:string,asof:string}[]}
+type Feed={status:string,asof:string|null,summary:string,items:{symbol?:string,title:string,detail:string,source:string,asof:string}[]}
 type Settings={enabled:boolean,quietStart:number,quietEnd:number,budget:number,move:number,volume:number,correction:number,risk:number,categories:string[],targets:Record<string,number>}
 function asof(value:string|null){
  const ms=Date.parse(value??'')
@@ -148,12 +149,12 @@ function Source({url}:{url:string}){
  }catch{}
  return <span>Source unavailable</span>
 }
-function Report({feed,title}:{feed?:Feed,title:string}){
+function Report({feed,title,open}:{feed?:Feed,title:string,open?:(s:string)=>void}){
  if(!feed)return <p>Report unavailable.</p>
  return <><h2>{title}</h2><small><span className={/stale|partial|unavailable/i.test(feed.status)?'warn':'up'}>{feed.status}</span> · {asof(feed.asof)}</small>
  <p className="text">{feed.summary}</p>
  {!feed.items.length&&<small>No verified items to show.</small>}
- {feed.items.map((item,i)=><article key={i}><b>{item.title}</b><p className="text">{item.detail}</p><small>{asof(item.asof)} · <Source url={item.source}/></small></article>)}</>
+ {feed.items.map((item,i)=><article key={i}>{item.symbol&&open?<button onClick={()=>open(item.symbol!)}>{item.title} ↗</button>:<b>{item.title}</b>}<p className="text">{item.detail}</p><small>{asof(item.asof)} · <Source url={item.source}/></small></article>)}</>
 }
 const thresholds={move:'Price move · %',volume:'Volume · ×',correction:'Correction · %',risk:'Position risk · %'}
 const groups=[['Watchlist · breakout also includes verified scanner closes','price','volume','breakout','correction'],['All open positions','risk'],['Global events','news','earnings','dividends','macro']]
@@ -182,12 +183,12 @@ function Alerts({state,send,locked}:{state:State}&Actions){
  {!valid&&<p className="warn">Check hours, budget and thresholds. Targets must be positive or blank.</p>}
  <button className="primary" disabled={!valid||locked}>Save alerts</button></form>
 }
-function Brief({state,send,locked}:{state:State}&Actions){
+function Brief({state,send,locked,open}:{state:State,open:(s:string)=>void}&Actions){
  const [page,switchTo]=useState('Morning')
  return <><div className="tabs chartTabs">{['Morning','Intel','Scanner','Alerts'].map(name=><button key={name} aria-pressed={page===name} onClick={()=>switchTo(name)}>{name}</button>)}</div>
  {page==='Morning'&&<><h2>Latest morning brief</h2>{state.brief.length?state.brief.map((line,i)=><article className="text" key={i}>{line}</article>):<p>No briefing yet.</p>}</>}
  {page==='Intel'&&<Report feed={state.intel} title="Calendar & markets"/>}
- {page==='Scanner'&&<Report feed={state.scanner} title="Opportunity scanner"/>}
+ {page==='Scanner'&&<Report open={open} feed={state.scanner} title="Opportunity scanner"/>}
  {page==='Alerts'&&(state.settings?<Alerts {...{state,send,locked}}/>:<p>Settings unavailable.</p>)}</>
 }
 const names:Record<string,string>={
@@ -199,6 +200,8 @@ const normalize=(s:string)=>s.toLowerCase().replace(/[^a-z0-9]/g,'')
 function App(){
  const [state,update]=useState<State>(),[offline,disconnect]=useState(false),[busy,lock]=useState(false),[message,notify]=useState('')
  const [query,search]=useState(''),[tab,go]=useState('Markets'),[filter,choose]=useState('All'),[symbol,select]=useState(''),[draft,write]=useState<Record<string,string>>({})
+ const [initial,seed]=useState('')
+ function open(s:string){seed(s);view('Discover')}
  const seq=useRef(0),pending=useRef(false)
  async function refresh(force=false){
   if(pending.current&&!force)return false
@@ -223,19 +226,20 @@ function App(){
  return <><header><div className="line"><h1>Trading Desk</h1><small className={offline?'warn':''}>{offline?'Disconnected · Stale':state?'Synced · '+stamp(state.now):'Connecting…'}</small></div>
  {message&&<button role="status" className="notice" onClick={()=>notify('')}>{message} ×</button>}</header>
  <main>{!state?<p>{offline?'No connection. Retrying…':'Loading markets…'}</p>:<>
- {tab==='Markets'&&<><input className="search" type="search" aria-label="Search all instruments" placeholder="Search by ticker, name or alias" value={query} onChange={e=>{search(e.target.value);choose('All')}}/><div className="tabs">{['All','Watchlist',...new Set(quotes.map(x=>x.group))].map(t=><button key={t} aria-pressed={filter===t} onClick={()=>{search('');choose(t)}}>{t}</button>)}</div>
+ {tab==='Markets'&&<><button className="primary" onClick={()=>open('')}>Explore all markets & lists ↗</button><input className="search" type="search" aria-label="Search dashboard instruments" placeholder="Search by ticker, name or alias" value={query} onChange={e=>{search(e.target.value);choose('All')}}/><div className="tabs">{['All','Watchlist',...new Set(quotes.map(x=>x.group))].map(t=><button key={t} aria-pressed={filter===t} onClick={()=>{search('');choose(t)}}>{t}</button>)}</div>
  <small>Last quote · Returns from completed daily closes</small><div className="row head"><span>Instrument</span><span>Last</span><span>Local</span><span>IDR</span></div>
  {list.map(x=><div className="asset" key={x.s}>{star(x)}<button className="row" data-symbol={x.s} onClick={()=>{select(x.s);view('Chart')}}><span><b>{x.s}</b><small>{names[x.s]||x.name}</small></span><span>{fmt(x.price)}<small>{x.unit} · {status(x)}</small></span><Return v={x.local}/><Return v={x.idr}/></button></div>)}
- {!list.length&&<p>{query.trim()?'No matches. Try a name or ticker.':filter==='Watchlist'?'Tap a star in All to start your watchlist.':'No quotes available.'}</p>}
+ {!list.length&&<p>{query.trim()?'Not in this dashboard. Explore all markets above.':filter==='Watchlist'?'Tap a star in All to start your watchlist.':'No quotes available.'}</p>}
  <p>Updates every 4s while open. BTC and ETH checked every 10s; Yahoo every 3 min, subject to provider delays. Hours are estimates, not a holiday calendar. GLD is a gold ETF, not Antam. Tap for source times.</p></>}
- {tab==='Brief'&&<Brief {...{state,locked,send}}/>}
+   {tab==='Discover'&&<><Discover {...{initial,request,send,locked,Chart}}/><p>Copyright (с) 2025 TradingView, Inc. · <a href="https://www.tradingview.com/" rel="noreferrer" target="_blank">TradingView Lightweight Charts™</a></p></>}
+  {tab==='Brief'&&<Brief {...{state,locked,send,open}}/>}
  {(tab==='Chart'||tab==='Paper'||tab==='Journal')&&<div className="picker"><select aria-label="Instrument" value={q?.s??''} onChange={e=>select(e.target.value)}>{quotes.map(x=><option key={x.s} value={x.s}>{x.s} · {x.name}</option>)}</select>{q&&star(q)}</div>}
  {q&&(tab==='Chart'||tab==='Paper')&&<><div className="line"><strong className="price">{fmt(q.price)} <small>{q.unit}</small></strong>{status(q)}</div><small>Quote {stamp(q.at)} · {/^https?:\/\//i.test(q.url)?<a target="_blank" rel="noreferrer noopener" href={q.url}>{q.source} ↗</a>:q.source}<br/>Collected {stamp(q.checked)}</small></>}
  {tab==='Chart'&&q&&<><p>Close {q.day??'—'} · Local <Return v={q.local}/> · IDR <Return v={q.idr}/></p><small>{q.group==='Crypto'?'10s checks':'3 min checks · provider delay varies'} · {q.at?`Quote age ${Math.max(0,Math.round((state.now-q.at)/(state.now-q.at>=3600?3600:1)))}${state.now-q.at>=3600?'h':'s'}`:'Awaiting source'}</small>{(offline||stale(q))&&<p className="warn">{offline?'Desk disconnected.':q.price==null?'No price from the provider.':'The quote is too old or a provider check failed.'} Sync time is not quote time. Levels are hidden until reliable data returns.</p>}<Chart key={q.s} q={q} offline={offline}/>
  <article><h2>{withheld?'Withheld':q.signal}</h2>{!withheld&&['Watch','Wait'].includes(q.signal)&&<div className="line"><b>Trigger {fmt(q.trigger)}</b><b>Invalid {fmt(q.invalid)}</b></div>}<p>{offline||stale(q)?'No reliable current quote. Levels are hidden.':q.reason}</p><small>Watch means review the setup, not buy. Wait means conditions are unmet. Invalidation cancels the setup. Context is reference only.</small></article>
  <div className="fields"><button onClick={()=>view('Paper')}>Paper sizing</button><button onClick={()=>view('Journal')}>Add note</button></div><p>Copyright (с) 2025 TradingView, Inc. · Charts by <a href="https://www.tradingview.com/" rel="noreferrer" target="_blank">TradingView Lightweight Charts™</a></p></>}
  {tab==='Paper'&&<>{q&&!q.s.startsWith('^')&&q.s!=='IDR=X'&&q.unit!=='points'?<Sizer key={q.s} {...{q,send,locked}} fx={quotes.find(x=>x.s==='IDR=X')}/>:<p>Reference only. Choose a tradable instrument to size a paper long.</p>}
- <h2>All paper positions</h2><p>IDR P&L · Open values are estimates based on available marks and may be delayed or stale.</p>{!state.positions.length&&<small>No paper positions.</small>}{state.positions.map(p=><Holding key={p.id} {...{p,send,locked}} q={quotes.find(x=>x.s===p.s)}/>)}</>}
+ <h2>All paper positions</h2><p>IDR P&L · Open values are estimates based on available marks and may be delayed or stale.</p>{!state.positions.length&&<small>No paper positions.</small>}{state.positions.map(p=><Holding key={p.id} {...{p,send,locked}}/>)}</>}
  {tab==='Journal'&&<>{q&&<form onSubmit={async e=>{e.preventDefault();if(await send({op:'note',s:q.s,text:draft[q.s].trim()}))write(d=>({...d,[q.s]:''}))}}><label>Private note · {q.s}<textarea id="note" disabled={busy} rows={4} value={draft[q.s]??''} onChange={e=>write({...draft,[q.s]:e.target.value})}/></label><button className="primary" disabled={locked||!draft[q.s]?.trim()}>Save note</button></form>}<h2>All notes</h2>{!state.notes.length&&<small>No notes yet.</small>}{state.notes.map(n=><article key={n.id}><div className="line"><b>{n.s}</b><small>{stamp(n.at)}</small></div><p className="text">{n.text}</p></article>)}</>}
  </>}</main><nav>{['Markets','Chart','Brief','Paper','Journal'].map((t,i)=><button key={t} aria-pressed={t===tab} onClick={()=>view(t)}><svg viewBox="0 0 24 24" aria-hidden="true"><path d={['M3 5h18M3 12h12M3 19h16','M5 3v18M3 8h4v7H3zM13 2v17M11 5h4v7h-4zM20 7v15M18 12h4v6h-4z','M4 3h16v18H4zM8 8h8M8 12h8M8 16h5','M3 6h18v14H3zM8 6V3h8v3M3 12h18M12 11v3','M4 4h10M4 4v17h16V11M9 16l1-4L19 3l3 3-9 9z'][i]}/></svg>{t}</button>)}</nav></>
 }

@@ -33,7 +33,8 @@ def task(job):
  if job in ('intel','scanner'):refresh(job);return ''
  import service
  if job=='alerts':
-  import alerts
+  import alerts,research
+  research.hot(service.db,alert=True)
   return dispatch(service.snapshot(True),RUNTIME,alerts.evaluate)
  if job not in reports.FOCUS:raise ValueError('Invalid run')
  return reports.build(job,service.snapshot(),ROOT/'reports')
