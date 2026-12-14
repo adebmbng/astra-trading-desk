@@ -1,3 +1,4 @@
+import Center,{channels} from './Center'
 import Discover from './Discover'
 import {useEffect,useMemo,useRef,useState} from 'react'
 import {createRoot} from 'react-dom/client'
@@ -6,7 +7,7 @@ import {createChart,CandlestickSeries,ColorType,HistogramSeries,LineSeries,type 
 type N=number|null
 type Bar={time:string,open:number,high:number,low:number,close:number,volume?:N}
 type Quote={s:string,name:string,group:string,unit:string,price:N,at:N,checked:N,status:string,source:string,url:string,local:N,idr:N,day:string|null,bars:Bar[],signal:string,trigger:N,invalid:N,reason:string}
-type Position={unit:string,id:number,s:string,qty:number,entry:number,fx:number,fee:number,at:number,pnl:N,closed:N,exit:N}
+type Position={origin?:{key:string,item:number,title:string,label:string,stamp:string},unit:string,id:number,s:string,qty:number,entry:number,fx:number,fee:number,at:number,pnl:N,closed:N,exit:N}
 type State={intel:Feed,scanner:Feed,settings:Settings,csrf:string,now:number,watch:string[],quotes:Quote[],brief:string[],positions:Position[],notes:{id:number,s:string,text:string,at:number}[]}
 type Actions={locked:boolean,send:(body:object)=>Promise<boolean>}
 const fmt=(x:N,d= x!=null && Math.abs(x)<1?8:4)=>x==null||!Number.isFinite(x)?'—':x.toLocaleString('en-US',{maximumFractionDigits:d})
@@ -129,11 +130,12 @@ function Sizer({q,fx,locked,send}:{q:Quote,fx?:Quote}&Actions){
 function Holding({p,locked,send}:{p:Position}&Actions){
  const [exit,setExit]=useState(''),[rate,setRate]=useState(''),usd=p.unit==='USD',fx=usd?num(rate):1
  return <article><div className="line"><b>{p.s} · {p.closed==null?'Open':'Closed'}</b><strong className={tone(p.pnl)}>{rp(p.pnl)}</strong></div>
+ {p.origin&&<p>Paper #{p.id} · {p.origin.label} · {p.origin.stamp}<br/>{p.origin.title}</p>}
  <p>{fmt(p.qty,8)} × {fmt(p.entry)} {p.unit} · FX {fmt(p.fx)} · {fmt(p.fee)}% / side<br/>{stamp(p.at)}</p>
  {p.closed!=null?<small>Exit {fmt(p.exit)} · {stamp(p.closed)}</small>:<details><summary>Paper close</summary><form onSubmit={e=>{e.preventDefault();if(num(exit)>0&&fx>0)void send({op:'close',id:p.id,exit:num(exit),fx})}}><div className="fields"><Field id={'exit-'+p.id} label={'Exit · '+p.unit} value={exit} change={setExit}/>{usd&&<Field id={'rate-'+p.id} label="Exit IDR per USD" value={rate} change={setRate}/>}</div><button className="primary" disabled={locked||!(num(exit)>0&&fx>0)}>Close paper long</button></form></details>}</article>
 }
 async function request(path:string,options:RequestInit={}){
- const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),path.startsWith('instrument')||path.startsWith('bars')?26000:8000)
+ const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),path.startsWith('briefs')||path.startsWith('instrument')||path.startsWith('bars')?26000:8000)
  try{const r=await fetch('/api/'+path,{...options,credentials:'omit',cache:'no-store',redirect:'error',signal:controller.signal});const j=await r.json();if(!r.ok||j.detail)throw Error(typeof j.detail==='string'?j.detail:'Request failed');return j}finally{clearTimeout(timer)}
 }
 type Feed={status:string,asof:string|null,summary:string,items:{symbol?:string,title:string,detail:string,source:string,asof:string}[]}
@@ -183,10 +185,11 @@ function Alerts({state,send,locked}:{state:State}&Actions){
  {!valid&&<p className="warn">Check hours, budget and thresholds. Targets must be positive or blank.</p>}
  <button className="primary" disabled={!valid||locked}>Save alerts</button></form>
 }
-function Brief({state,send,locked,open}:{state:State,open:(s:string)=>void}&Actions){
- const [page,switchTo]=useState('Morning')
- return <><div className="tabs chartTabs">{['Morning','Intel','Scanner','Alerts'].map(name=><button key={name} aria-pressed={page===name} onClick={()=>switchTo(name)}>{name}</button>)}</div>
- {page==='Morning'&&<><h2>Latest morning brief</h2>{state.brief.length?state.brief.map((line,i)=><article className="text" key={i}>{line}</article>):<p>No briefing yet.</p>}</>}
+function Brief({state,send,locked,open,core}:{state:State,core:(s:string)=>void,open:(s:string)=>void}&Actions){
+ const [page,switchTo]=useState('Latest')
+ const chart=(s:string)=>state.quotes.some(q=>q.s===s)?core(s):open(s)
+ return <><div className="briefTabs">{[...channels,'Intel','Scanner','Alerts'].map(name=><button key={name} aria-pressed={page===name} onClick={()=>switchTo(name)}>{name}</button>)}</div>
+ {channels.includes(page)&&<Center key={page} {...{page,request,send,locked}} positions={state.positions} open={chart}/>}
  {page==='Intel'&&<Report feed={state.intel} title="Calendar & markets"/>}
  {page==='Scanner'&&<Report open={open} feed={state.scanner} title="Opportunity scanner"/>}
  {page==='Alerts'&&(state.settings?<Alerts {...{state,send,locked}}/>:<p>Settings unavailable.</p>)}</>
@@ -232,7 +235,7 @@ function App(){
  {!list.length&&<p>{query.trim()?'Not in this dashboard. Explore all markets above.':filter==='Watchlist'?'Tap a star in All to start your watchlist.':'No quotes available.'}</p>}
  <p>Updates every 4s while open. BTC and ETH checked every 10s; Yahoo every 3 min, subject to provider delays. Hours are estimates, not a holiday calendar. GLD is a gold ETF, not Antam. Tap for source times.</p></>}
    {tab==='Discover'&&<><Discover {...{initial,request,send,locked,Chart}}/><p>Copyright (с) 2025 TradingView, Inc. · <a href="https://www.tradingview.com/" rel="noreferrer" target="_blank">TradingView Lightweight Charts™</a></p></>}
-  {tab==='Brief'&&<Brief {...{state,locked,send,open}}/>}
+  {tab==='Brief'&&<Brief {...{state,locked,send,open}} core={s=>{select(s);view('Chart')}}/>}
  {(tab==='Chart'||tab==='Paper'||tab==='Journal')&&<div className="picker"><select aria-label="Instrument" value={q?.s??''} onChange={e=>select(e.target.value)}>{quotes.map(x=><option key={x.s} value={x.s}>{x.s} · {x.name}</option>)}</select>{q&&star(q)}</div>}
  {q&&(tab==='Chart'||tab==='Paper')&&<><div className="line"><strong className="price">{fmt(q.price)} <small>{q.unit}</small></strong>{status(q)}</div><small>Quote {stamp(q.at)} · {/^https?:\/\//i.test(q.url)?<a target="_blank" rel="noreferrer noopener" href={q.url}>{q.source} ↗</a>:q.source}<br/>Collected {stamp(q.checked)}</small></>}
  {tab==='Chart'&&q&&<><p>Close {q.day??'—'} · Local <Return v={q.local}/> · IDR <Return v={q.idr}/></p><small>{q.group==='Crypto'?'10s checks':'3 min checks · provider delay varies'} · {q.at?`Quote age ${Math.max(0,Math.round((state.now-q.at)/(state.now-q.at>=3600?3600:1)))}${state.now-q.at>=3600?'h':'s'}`:'Awaiting source'}</small>{(offline||stale(q))&&<p className="warn">{offline?'Desk disconnected.':q.price==null?'No price from the provider.':'The quote is too old or a provider check failed.'} Sync time is not quote time. Levels are hidden until reliable data returns.</p>}<Chart key={q.s} q={q} offline={offline}/>

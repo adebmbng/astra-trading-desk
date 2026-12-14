@@ -2,7 +2,7 @@ import asyncio,contextlib,hashlib,hmac,json,math,os,secrets,sqlite3,time
 from pathlib import Path
 from fastapi import FastAPI,Request,HTTPException
 from fastapi.responses import FileResponse,PlainTextResponse
-import market,modules,alerts,feeds,research,quotes35
+import market,modules,alerts,feeds,research,quotes35,archive
 ROOT=Path(__file__).resolve().parent
 DB=ROOT/'desk.sqlite'
 from config import OWNER, HOST;ORIGIN='https://'+HOST
@@ -140,6 +140,9 @@ def snapshot(for_alerts=False):
         marks=research.marks(c,now)
         if for_alerts:intraday={r['s']:r for r in c.execute("SELECT v,s FROM candles WHERE tf='5m'")}
         watch=[r['s'] for r in c.execute('SELECT s FROM watch')];notes=[dict(r) for r in c.execute('SELECT * FROM notes ORDER BY id DESC')];positions=[dict(r) for r in c.execute('SELECT * FROM positions ORDER BY id DESC')]
+        for pos in positions:
+            origin=c.execute('SELECT v FROM prefs WHERE k=?',('brief:'+str(pos['id']),)).fetchone()
+            if origin:pos['origin']=json.loads(origin[0])
     quotes={s:market.view(s,raw.get(s,{}),raw.get('IDR=X',{}),now) for s in market.SYMS}
     for s,q in quotes.items():
         data=raw.get(s,{})
@@ -164,6 +167,31 @@ def snapshot(for_alerts=False):
         price=p['exit'] or mark(p['s']);rate=p['exitfx'] or (1 if p['unit']=='IDR' else mark('IDR=X'));f=p['fee']/100
         p['pnl']=round(p['qty']*(price*rate*(1-f)-p['entry']*p['fx']*(1+f)),2) if price and rate else None
     return dict(now=now,csrf=CSRF,quotes=list(quotes.values()),watch=watch,notes=notes,positions=positions,brief=latest(),settings=settings,**extra)
+@app.get('/api/briefs')
+def briefs(key:str='',item:int=-1):
+    if not key:
+        return [{k:r[k] for k in ('key','label','stamp','date')} for r in archive.load(ROOT)]
+    report=archive.load(ROOT, key)
+    if not report:raise HTTPException(404,'Report unavailable')
+    now=int(time.time())
+    if item!=-1:
+        require(0<=item<len(report['ideas']))
+        idea=report['ideas'][item]
+        row=instrument_row(idea['s'])
+        group=row['group']
+        if group not in ('IDX','US','ETF'):
+            return {'status':'Missing'}
+        try:bars=quotes35.quote(row)['bars']
+        except Exception:bars=[]
+        return archive.compare(report['at'],idea['price'],'US' if group=='ETF' else group,bars,now)
+    with db() as c:
+        histories={r['s']:json.loads(r['v']).get('bars',[]) for r in c.execute('SELECT s,v FROM quotes')}
+    for q in report['quotes']+report['ideas']:
+        symbol=q['s']
+        if symbol in market.SYMS:
+            q['result']=archive.compare(report['at'],q['price'],market.SYMS[symbol],histories.get(symbol,[]),now)
+    return report
+
 @app.get('/api/state')
 def state():return snapshot()
 
@@ -175,6 +203,21 @@ async def action(req:Request):
     except Exception:raise HTTPException(422,'Invalid request.')
     require(type(data)==dict);op=data.get('op');s=data.get('s');now=int(time.time())
     row=None
+    if op=='link':
+        pid=data.get('id');index=data.get('item');key=data.get('key')
+        require(type(pid)==int and 0<pid<2**63 and type(index)==int and type(key)==str)
+        report=await asyncio.to_thread(archive.load, ROOT, key)
+        require(report is not None and 0<=index<len(report['ideas']))
+        idea=report['ideas'][index]
+        with db() as c:
+            c.execute('BEGIN IMMEDIATE')
+            pos=c.execute('SELECT s,at FROM positions WHERE id=?',(pid,)).fetchone()
+            require(pos and pos['s']==idea['s'] and pos['at']>=report['at'])
+            value=json.dumps(dict(key=report['key'],item=index,label=report['label'],stamp=report['stamp'],title=idea['title']))
+            pref='brief:'+str(pid)
+            c.execute('INSERT OR IGNORE INTO prefs(k,v) VALUES(?,?)',(pref,value))
+            require(c.execute('SELECT v FROM prefs WHERE k=?',(pref,)).fetchone()[0]==value)
+        return {'ok':True}
     if op not in ('close','settings'):
         require(type(s)==str)
         if op=='research' or (op=='open' and s not in market.SYMS):row=instrument_row(s)
